@@ -116,7 +116,9 @@ fn main() -> ExitCode {
 
 fn doctor() -> Result<(), Failure> {
     println!("rmagic {}, libvips {}", env!("CARGO_PKG_VERSION"), Vips::version_string()?);
-    let sample = VipsImage::black_with_opts(16, 16, VOption::new().set("bands", 3))?;
+    // black is "multiband", which some libvips heifsave versions (8.16) refuse: tag it sRGB like a photo
+    let sample = VipsImage::black_with_opts(16, 16, VOption::new().set("bands", 3))?
+        .copy_with_opts(VOption::new().set("interpretation", Interpretation::Srgb as i32))?;
     let checks = [
         ("jpeg", sample.jpegsave_buffer_with_opts(VOption::new())),
         ("png", sample.pngsave_buffer()),

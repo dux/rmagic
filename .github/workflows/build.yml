@@ -1,0 +1,116 @@
+# Tests every target on pushes and PRs. A v* tag also publishes the binaries as a GitHub release
+# and deletes every older release: only the latest one exists, which install.sh downloads.
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # libvips' own Windows build, bundled into the Windows zip
+  VIPS_WIN_VERSION: 8.18.8
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, target: aarch64-apple-darwin }
+          - { os: ubuntu-24.04, target: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
+          - { os: windows-2025, target: x86_64-pc-windows-msvc }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: libvips (macOS)
+        if: runner.os == 'macOS'
+        run: brew install vips
+
+      - name: libvips (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libvips-dev libheif-plugin-aomenc libheif-plugin-dav1d libheif-plugin-libde265
+
+      - name: libvips (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $zip = "vips-dev-x64-all-$env:VIPS_WIN_VERSION.zip"
+          Invoke-WebRequest "https://github.com/libvips/build-win64-mxe/releases/download/v$env:VIPS_WIN_VERSION/$zip" -OutFile $zip
+          Expand-Archive $zip -DestinationPath C:\vips
+          $dir = (Get-ChildItem C:\vips -Directory)[0].FullName
+          "VIPS_DIR=$dir" >> $env:GITHUB_ENV
+          "$dir\bin" >> $env:GITHUB_PATH
+
+      - run: cargo test --release --locked
+      - run: cargo build --release --locked
+
+      - name: package (macOS, Linux)
+        if: runner.os != 'Windows'
+        run: |
+          name=rmagic-${{ matrix.target }}.tar.gz
+          mkdir dist
+          tar -czf "dist/$name" -C target/release rmagic
+          (cd dist && shasum -a 256 "$name" > "$name.sha256")
+
+      - name: package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $name = "rmagic-${{ matrix.target }}.zip"
+          New-Item -ItemType Directory pkg, dist | Out-Null
+          Copy-Item target\release\rmagic.exe pkg\
+          Copy-Item "$env:VIPS_DIR\bin\*.dll" pkg\
+          Copy-Item "$env:VIPS_DIR\LICENSE" pkg\LICENSE-libvips.txt
+          Compress-Archive pkg\* "dist\$name"
+          $hash = (Get-FileHash "dist\$name" -Algorithm SHA256).Hash.ToLower()
+          "$hash  $name" | Out-File -Encoding ascii "dist\$name.sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: dist/*
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: tag matches Cargo.toml
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n1)
+          [ "$TAG" = "v$version" ] || { echo "tag $TAG does not match Cargo.toml version $version"; exit 1; }
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: publish
+        run: |
+          notes='macOS and Linux: `curl -fsSL https://github.com/dux/rmagic/releases/latest/download/install.sh | sh`
+          Windows: `irm https://github.com/dux/rmagic/releases/latest/download/install.ps1 | iex`'
+          gh release create "$TAG" dist/* install.sh install.ps1 --title "$TAG" --notes "$notes" --latest
+
+      - name: keep only the latest release
+        run: |
+          gh release list --limit 100 --json tagName --jq '.[].tagName' | { grep -vx "$TAG" || true; } |
+            while read -r old; do gh release delete "$old" --cleanup-tag --yes; done

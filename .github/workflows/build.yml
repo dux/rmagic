@@ -34,7 +34,10 @@ jobs:
 
       - name: libvips (macOS)
         if: runner.os == 'macOS'
-        run: brew install vips
+        # some vips bottles name keg-only libarchive in vips.pc without its path
+        run: |
+          brew install vips
+          echo "PKG_CONFIG_PATH=$(brew --prefix libarchive)/lib/pkgconfig" >> "$GITHUB_ENV"
 
       - name: libvips (Linux)
         if: runner.os == 'Linux'

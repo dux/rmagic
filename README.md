@@ -71,6 +71,7 @@ Exit codes:
 ## Build from source
 
 Needs Rust and libvips 8.15+ with its headers (`brew install vips`, or `apt install libvips-dev` plus the `libheif-plugin-*` packages).
+On macOS, if pkg-config reports `Package 'libarchive' ... not found`, run `export PKG_CONFIG_PATH=$(brew --prefix libarchive)/lib/pkgconfig` first.
 
 ```sh
 cargo build --release
